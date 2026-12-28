@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.bot-state/
+.env
+.env.*
+secrets/
