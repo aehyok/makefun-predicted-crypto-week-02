@@ -13,6 +13,7 @@ class MultiweekSignalTests(OfflineCase):
         self.assertEqual((bot.EMA_FAST, bot.EMA_SLOW), (120, 360))
         self.assertEqual((bot.HISTORY_WINDOW, bot.MIN_HISTORY), (960, 960))
         self.assertEqual(bot.ENTRY_SPREAD, 0.01)
+        self.assertEqual(bot.REVERSAL_HYSTERESIS, 0.002)
         history = bot.validate_candles(bars(count=960), NOW)
         closes = [c.c for c in history]
         # A changed constant must reach the EMA call, not just its declaration.
@@ -86,16 +87,67 @@ class MultiweekSignalTests(OfflineCase):
             self.assertAlmostEqual(self.state["positions"][BTC]["stop"], 0.10)
         self.assertEqual(bot.position_risk(self.state, BTC, pos, 89, sig, NOW + 120), "stop_loss")
 
-    def test_ema_cross_closes_exactly_before_reversal(self):
-        sig = bot.compute_signal(bars())
-        pos = position()
-        bot.position_risk(self.state, BTC, pos, 100, sig, NOW)
-        crossed = replace(sig, ema_spread=-0.0001, direction=0, eligible=False)
-        self.signals = {BTC: crossed}
-        order = self.plan({BTC: pos})[0]
-        self.assertEqual(order.reason, "reversal_close")
-        self.assertEqual(order.qty, pos["qty"])
-        self.assertEqual(order.effect, "close")
+    def test_ema_reversal_deadband_holds_then_closes_exactly_before_reopening(self):
+        for side in (1, -1):
+            with self.subTest(side=side):
+                self.state = bot.fresh_state(self.cfg, account(), NOW)
+                pos = position("5.000000000000001" if side > 0 else "-5.000000000000001")
+                sig = signal(side, ema_spread=side * bot.ENTRY_SPREAD)
+                bot.position_risk(self.state, BTC, pos, 100, sig, NOW)
+                for signed_spread in (0, -0.0001):
+                    self.signals = {BTC: replace(sig, ema_spread=side * signed_spread, direction=0, eligible=False)}
+                    self.assertFalse(any(i.symbol == BTC for i in self.plan({BTC: pos})))
+                self.signals = {BTC: replace(sig, ema_spread=-side * bot.REVERSAL_HYSTERESIS, direction=0, eligible=False)}
+                orders = [i for i in self.plan({BTC: pos}) if i.symbol == BTC]
+                self.assertEqual(len(orders), 1)
+                order = orders[0]
+                self.assertEqual(order.reason, "reversal_close")
+                self.assertEqual(order.qty, pos["qty"].removeprefix("-"))
+                self.assertEqual(order.side, "sell" if side > 0 else "buy")
+                self.assertEqual(order.effect, "close")
+
+    def test_fixed72_reversal_holds_inside_deadband_for_both_sides(self):
+        for side in (1, -1):
+            pos = position("5" if side > 0 else "-5")
+            sig = signal(side, ema_spread=side * bot.ENTRY_SPREAD)
+            state = bot.fresh_state(self.cfg, account(), NOW)
+            bot.position_risk(state, BTC, pos, 100, sig, NOW)
+            self.assertEqual(state["positions"][BTC]["stop_model"], "fixed72")
+            for signed_spread in (0.0, -0.0001, -bot.REVERSAL_HYSTERESIS / 2,
+                                  math.nextafter(-bot.REVERSAL_HYSTERESIS, 0.0)):
+                with self.subTest(side=side, signed_spread=signed_spread):
+                    crossed = replace(sig, ema_spread=side * signed_spread, direction=0, eligible=False)
+                    self.assertEqual(bot.position_risk(state, BTC, pos, 100, crossed, NOW + 60), "")
+
+    def test_fixed72_reversal_closes_at_and_beyond_deadband_for_both_sides(self):
+        for side in (1, -1):
+            for signed_spread in (-bot.REVERSAL_HYSTERESIS,
+                                  math.nextafter(-bot.REVERSAL_HYSTERESIS, -math.inf), -0.01):
+                with self.subTest(side=side, signed_spread=signed_spread):
+                    state = bot.fresh_state(self.cfg, account(), NOW)
+                    pos = position("5" if side > 0 else "-5")
+                    sig = signal(0, ema_spread=side * signed_spread, eligible=False)
+                    self.assertEqual(bot.position_risk(state, BTC, pos, 100, sig, NOW), "reversal_close")
+
+    def test_fixed72_stop_loss_precedes_reversal_deadband_for_both_sides(self):
+        for side in (1, -1):
+            for signed_spread in (-bot.REVERSAL_HYSTERESIS / 2, -bot.REVERSAL_HYSTERESIS):
+                with self.subTest(side=side, signed_spread=signed_spread):
+                    state = bot.fresh_state(self.cfg, account(), NOW)
+                    pos = position("5" if side > 0 else "-5")
+                    sig = signal(side, ema_spread=side * signed_spread)
+                    self.assertEqual(bot.position_risk(state, BTC, pos, 90 if side > 0 else 110, sig, NOW), "stop_loss")
+                    self.assertEqual(state["cooldowns"][BTC], NOW + bot.STOP_COOLDOWN)
+
+    def test_participation_sleeve_still_uses_timed_exit_not_ema_reversal(self):
+        for side in (1, -1):
+            with self.subTest(side=side):
+                state = bot.fresh_state(self.cfg, account(), NOW)
+                state["participation_positions"][BTC] = {"opened": NOW}
+                pos = position("5" if side > 0 else "-5")
+                sig = signal(side, ema_spread=-side * bot.REVERSAL_HYSTERESIS)
+                self.assertEqual(bot.position_risk(state, BTC, pos, 100, sig, NOW), "")
+                self.assertEqual(bot.position_risk(state, BTC, pos, 100, sig, NOW + 12 * bot.HOUR), "participation_exit")
 
     def test_first_observation_outage_uses_persisted_entry_signal(self):
         sig = replace(bot.compute_signal(bars()), daily_vol=0.04)

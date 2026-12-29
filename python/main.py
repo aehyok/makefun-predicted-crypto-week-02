@@ -54,6 +54,7 @@ MIN_HISTORY = HISTORY_WINDOW
 EMA_FAST = 120
 EMA_SLOW = 360
 ENTRY_SPREAD = 0.01
+REVERSAL_HYSTERESIS = 0.002
 MIN_HOLD = 24 * HOUR
 TRADE_SPACING = 12 * HOUR
 REVERSAL_CONFIRM = 3 * HOUR
@@ -638,7 +639,7 @@ def position_risk(state, symbol, pos, price, sig, now):
     sleeve = state.get("participation_positions", {}).get(symbol)
     if sleeve and now - sleeve["opened"] >= 12 * HOUR:
         return "participation_exit"
-    if sig and sig.ema_spread is not None and not sleeve and side * sig.ema_spread <= 0:
+    if sig and sig.ema_spread is not None and not sleeve and side * sig.ema_spread <= -REVERSAL_HYSTERESIS:
         return "reversal_close"
     if sig and sig.ema_spread is None and side * sig.trend_score <= -0.45:
         bar = sig.bar or int(now // HOUR) * HOUR - HOUR

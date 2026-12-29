@@ -2,7 +2,7 @@
 
 ## Focused change
 
-The live strategy now compares hourly **EMA 120 and EMA 360**, the **5-day / 15-day** trend pair, via the named constants `EMA_FAST` and `EMA_SLOW`. It enters independently per asset only when the relative EMA spread reaches **1%**, then holds until the EMAs cross back, a frozen initial stop fires, or a portfolio safety exit intervenes. New mean-reversion entries are disabled. Round 2 changes only the EMA periods from 96/288 (4-day / 12-day); the 960-bar history/warmup, entry threshold, sizing, risk guards, stops, safety checks and bind-order protections are unchanged. Historical results are mixed and do not establish profitability.
+The live strategy compares hourly **EMA 120 and EMA 360**, the **5-day / 15-day** trend pair, via the named constants `EMA_FAST` and `EMA_SLOW`. It enters independently per asset only when the relative EMA spread reaches **1%**, then holds until an opposing EMA spread reaches the **20 bps reversal exit deadband**, a frozen initial stop fires, or a portfolio safety exit intervenes. New mean-reversion entries are disabled. Round 3 adds only `REVERSAL_HYSTERESIS = 0.002` to the fixed72 EMA-spread reversal exit; the Round 2 EMA periods, 960-bar history/warmup, 1% entry threshold, sizing, risk guards, hard stops, safety checks and bind-order protections are unchanged. Historical results are mixed and do not establish profitability.
 
 Scope remains standard-library Python 3.13, predicted.gg **paper crypto only**, with the existing `harbor-regime-crypto` binding. Race defaults are `2026-12-28T21:54:00Z <= now < 2027-01-04T21:54:00Z`. Entries stop one hour before the deadline; exact closes take priority in the last 15 minutes. No order is sent outside the race, and the resting `mf1:` bind order is never canceled.
 
@@ -16,7 +16,7 @@ The default universe remains BTC, ETH, SOL, XRP, DOGE, AVAX and HYPE Hyperliquid
 
 ## Signal, sizing and exits
 
-Let `spread = EMA120 / EMA360 - 1`. A new long requires spread at least +1%; a new short requires at most -1%. A direction already observed persists while the spread retains its sign, but no addition is authorized below the entry threshold. Holdings close when the spread crosses zero in the opposing direction. Reversals close first and can reopen only on a later fresh cycle with cooldowns satisfied.
+Let `spread = EMA120 / EMA360 - 1`. A new long requires spread at least +1%; a new short requires at most -1%. A direction already observed persists while the spread retains its sign, but no addition is authorized below the entry threshold. For non-participation holdings with an EMA-spread signal, the fixed72 reversal exit requires `side * spread <= -REVERSAL_HYSTERESIS`, where `side` is +1 for a long and -1 for a short. `REVERSAL_HYSTERESIS = 0.002` is **20 bps**, one fifth of the unchanged **100 bps** `ENTRY_SPREAD = 0.01`: longs close at spread <= -0.002 and shorts at spread >= +0.002, including the boundary. Zero spread and smaller opposing moves do not by themselves close a holding, avoiding single-bar zero-cross whipsaws. This exit-only deadband does not change signal computation or entry eligibility and never suppresses hard stops or other safety exits. Participation sleeves retain their separate timed exits; legacy confirmation logic is unchanged. Reversals close first and can reopen only on a later fresh cycle with cooldowns satisfied.
 
 Daily volatility uses the population standard deviation of the last **72 hourly log returns**, multiplied by `sqrt(24)`, with a 1% daily floor. Each qualified trend starts from `min(0.08, 0.002 / daily_vol)` of equity, reduced for shocks and adverse funding, then for drawdown tiers. Unlike the old model, a qualified trend does not receive a small ensemble-conviction multiplier. Candidate additions have **8% per-asset / 35% gross operating ceilings** and a **0.8% modeled daily portfolio-risk ceiling** under the retained conservative 0.75 correlation model. Long/short directions get no artificial hedge credit. This is a deliberate increase from the prior 0.4% portfolio-risk budget, still constrained by the unchanged loss guards.
 
@@ -47,7 +47,27 @@ This flat fallback still requires complete fresh history, a calm/no-jump signal,
 
 An offline calm, no-trend, initially-flat weekly test reaches at least 10 hypothetical fills with no more than approximately 1% gross exposure. This demonstrates a bounded path, **not guaranteed venue fills**. Refusals, outages, halts, insufficient account size or a bot started too late can still prevent qualification. The mechanism knowingly incurs fees; cash-like participation alone cannot beat the score's cash floor.
 
-## Round 2 out-of-sample evaluation motivation
+## Round 3 out-of-sample evaluation motivation
+
+The supplied Round 3 evaluation compares the **20 bps exit deadband** against the Round 2 **zero-cross exit**, with EMA 120/360 and all other rules fixed. It uses the 24-week hourly crypto history split into **16 training weeks**, an **8-week frozen out-of-sample holdout**, and **23 half-week-offset windows**, at **1x, 2x and 3x costs**, plus a continuous 24-week simulation. The reported mean weekly MPPM improves or ties in every split/cost combination while preserving **100% fill-10 participation** (16/16 train, 8/8 holdout, 23/23 offset at every cost level). These are supplied backtest results, not backtests rerun as part of this implementation.
+
+| Split | Costs | Round 2 zero-cross MPPM | Round 3 deadband MPPM |
+| --- | --- | ---: | ---: |
+| Train, 16 | 1x | -0.0264 | -0.0101 |
+| Train, 16 | 2x | -0.0773 | -0.0634 |
+| Train, 16 | 3x | -0.1280 | -0.1142 |
+| Frozen holdout, 8 | 1x | +0.2541 | +0.2562 |
+| Frozen holdout, 8 | 2x | +0.2102 | +0.2102 |
+| Frozen holdout, 8 | 3x | +0.1204 | +0.1204 |
+| Half-week offsets, 23 | 1x | +0.1051 | +0.1113 |
+| Half-week offsets, 23 | 2x | +0.0515 | +0.0585 |
+| Half-week offsets, 23 | 3x | -0.0132 | -0.0069 |
+
+In the supplied **continuous 24-week 1x** simulation, return improves from **+2.598% to +5.616%**, MPPM from **+0.0241 to +0.0831**, and turnover falls from **12.97 to 12.48**. The deadband wins 4/5 changed non-overlapping weeks and 5/6 changed offset weeks, with reported neighborhood stability across **0.002–0.008**. The small 0.002 deadband targets noisy exits rather than changing entry or exposure rules.
+
+Training MPPM remains negative at every tested cost level, the holdout gain is small or tied, and offset windows overlap rather than supplying independent samples. The holdout has already been examined and is not a new untouched test for future tuning. These hypothetical results motivate a focused exit change; they do not establish future profitability, realistic venue execution or guaranteed fills.
+
+## Round 2 out-of-sample evaluation motivation (historical)
 
 The supplied Round 2 evaluation compared EMA 120/360 against the prior EMA 96/288 on the 24-week hourly history: **16 training weeks**, an **8-week frozen out-of-sample holdout**, and **23 half-week-offset windows**, with 1x, 2x and 3x cost stress. It reports improved mean weekly MPPM across every split and cost level and unchanged **100% fill-10 participation** (16/16 train, 8/8 holdout, 23/23 offset). Selected supplied results are recorded below; these backtests were not rerun as part of this code-only upgrade.
 
@@ -121,6 +141,6 @@ python3.13 tools/compare_trends.py \
 
 `training-decision.json` and `comparison.json` record the protocol, source/data hashes, per-week results and continuous runs. `tools/evaluate_public.py --candles-file ... --hours 168 --cost-multiplier 2 --output-dir ...` separately replays the latest available week. The old 480-hour dataset cannot warm up this 960-hour candidate.
 
-The evaluator imports the current `python/main.py`; running these commands after Round 2 evaluates EMA 120/360 and will not reproduce the historical EMA 96/288 numbers above. Unit tests verify the named EMA periods and deterministic 960-bar warmup, not the supplied out-of-sample performance claims.
+The evaluator imports the current `python/main.py`; running these commands after Round 3 evaluates EMA 120/360 with the 20 bps reversal exit deadband and will not reproduce either the historical EMA 96/288 or Round 2 zero-cross numbers above. Unit tests verify the named constants, deterministic 960-bar warmup and long/short reversal boundaries, not the supplied out-of-sample performance claims.
 
-Round 2 verification: all **117 offline tests passed**, including the named-period regression and the two sandbox tests. Tests block sockets and cover the live/simulated finite seed, entry/cross/stop behavior, disabled range entries, meaningful sizing, flat participation/spacing/time exits/replays, original drawdown/liquidation/restart/journaling checks and sandbox copying. Compilation of `main.py` and `python/main.py` and `git diff --check` passed. The root sandbox entrypoint and protected binding/license/README/owner files remain unchanged. No credentials, live account APIs, live orders, submissions, pushes or commits were used; changes are left unstaged on `main`.
+Round 3 verification: all **121 offline tests passed**, including long/short holds at zero and inside the reversal deadband, exact-boundary and beyond-boundary reversal closes, exact-quantity close planning, stop-loss precedence, participation-sleeve timed exits and the two sandbox tests. Existing finite-window, sizing, drawdown, liquidation, restart, journaling and bind-order tests also pass. Compilation of `main.py` and `python/main.py` and `git diff --check` passed. The production-code diff is limited to the named hysteresis constant and reversal threshold; the root sandbox entrypoint and protected binding/license/README/owner files remain unchanged. No credentials, live account APIs, live orders, submissions, pushes or commits were used; changes are left unstaged on `main`.
