@@ -51,6 +51,8 @@ TURNOVER_CAP = 0.75
 FEE = 0.00045
 HISTORY_WINDOW = 960
 MIN_HISTORY = HISTORY_WINDOW
+EMA_FAST = 120
+EMA_SLOW = 360
 ENTRY_SPREAD = 0.01
 MIN_HOLD = 24 * HOUR
 TRADE_SPACING = 12 * HOUR
@@ -452,7 +454,7 @@ def compute_signal(candles, previous=None):
     shock_ratio = max(recent / sigma, abs(returns[-1]) / (3 * sigma))
     shock = 0.0 if shock_ratio > 3.0 else (0.35 if shock_ratio > 1.8 else 1.0)
     daily_vol = max(0.01, sigma * math.sqrt(24))
-    spread = ema(closes, 96) / ema(closes, 288) - 1
+    spread = ema(closes, EMA_FAST) / ema(closes, EMA_SLOW) - 1
     bias = 1 if spread > 0 else -1 if spread < 0 else 0
     qualified = abs(spread) >= ENTRY_SPREAD
     direction = bias if qualified else 0

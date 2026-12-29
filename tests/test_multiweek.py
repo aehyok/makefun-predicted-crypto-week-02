@@ -9,6 +9,27 @@ from test_harbor import OfflineCase, BTC, ETH, NOW, bars, signal, position, acco
 
 
 class MultiweekSignalTests(OfflineCase):
+    def test_named_ema_periods_use_deterministic_960_bar_warmup(self):
+        self.assertEqual((bot.EMA_FAST, bot.EMA_SLOW), (120, 360))
+        self.assertEqual((bot.HISTORY_WINDOW, bot.MIN_HISTORY), (960, 960))
+        self.assertEqual(bot.ENTRY_SPREAD, 0.01)
+        history = bot.validate_candles(bars(count=960), NOW)
+        closes = [c.c for c in history]
+        # A changed constant must reach the EMA call, not just its declaration.
+        for fast, slow in ((120, 360), (121, 361)):
+            with self.subTest(fast=fast, slow=slow):
+                expected = bot.ema(closes, fast) / bot.ema(closes, slow) - 1
+                with patch.multiple(bot, EMA_FAST=fast, EMA_SLOW=slow):
+                    with patch.object(bot, "ema", wraps=bot.ema) as observed:
+                        result = bot.compute_signal(history)
+                    self.assertEqual([c.args for c in observed.call_args_list],
+                                     [(closes, fast), (closes, slow)])
+                    self.assertAlmostEqual(result.ema_spread, expected, places=14)
+                    self.assertEqual(result.bar, history[-1].t)
+                    self.assertEqual(result, bot.compute_signal(history))
+        with self.assertRaisesRegex(bot.SafetyError, "signal_warmup_required"):
+            bot.compute_signal(history[1:])
+
     def test_live_and_long_replay_have_identical_finite_seed(self):
         history = bars(0.0009, count=bot.HISTORY_WINDOW + 400)
         expected = bot.compute_signal(history[-bot.HISTORY_WINDOW:])
